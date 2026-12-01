@@ -363,3 +363,123 @@ docker compose up -d --scale model-service=3
 ```
 
 Data yang tersimpan pada Docker volume tetap dipertahankan selama volume tidak dihapus secara manual.
+---
+
+## Monitoring dan Observabilitas
+
+Sistem ditambah layanan **Prometheus** dan **Grafana** untuk memantau model yang di-serving. Prometheus mengambil metrik dari endpoint `/metrics` pada setiap replika `model-service`, lalu Grafana menampilkannya dalam dashboard.
+
+### Alur Monitoring
+
+```
+model-service (x3, /metrics) → Prometheus (scrape) → Grafana (dashboard)
+```
+
+### Komponen Tambahan
+
+| Layanan | Fungsi | Port |
+|---|---|---|
+| `prometheus` | Mengambil dan menyimpan metrik dari semua replika model | 9090 |
+| `grafana` | Visualisasi metrik dan dashboard monitoring | 3000 |
+
+File terkait:
+
+- `custom_serving.py`: membungkus MLflow scoring server dan mengekspos endpoint `/metrics`
+- `Dockerfile.monitoring`: image model dengan custom serving
+- `monitoring/prometheus.yml`: konfigurasi target scraping dan interval pengambilan data
+- `monitoring/grafana-dashboard.json`: hasil ekspor dashboard Grafana
+- `sample-payload.json`: payload normal untuk simulasi beban
+- `sample-payload-drift.json`: payload ekstrem untuk simulasi drift
+
+### Metrik yang Diekspos
+
+| Metrik | Tipe | Keterangan |
+|---|---|---|
+| `mlflow_http_requests_total` | Counter | Jumlah request (label: `method`, `endpoint`, `status`) |
+| `mlflow_http_request_duration_seconds` | Histogram | Durasi pemrosesan request (label: `method`, `endpoint`) |
+| `mlflow_prediction_value` | Histogram | Distribusi nilai prediksi model, dipakai untuk indikasi data drift |
+
+### Menjalankan Monitoring
+
+```bash
+docker compose up -d --scale model-service=3
+docker compose ps
+```
+
+Akses melalui tab **Ports** di Codespaces:
+
+- Prometheus: port 9090 (cek **Status > Targets**, ketiga target `model-service` harus berstatus UP)
+- Grafana: port 3000 (dashboard **MLOps Model Monitoring**)
+
+Endpoint `model-service` hanya tersedia di dalam jaringan Docker, sehingga pengujian dilakukan dari container sementara pada jaringan yang sama.
+
+### Dashboard Grafana
+
+| Panel | Fungsi |
+|---|---|
+| Total Prediction Requests | Jumlah request prediksi yang diterima |
+| Average Prediction Latency | Rata-rata latensi inferensi |
+| Request Throughput | Request per detik |
+| HTTP Response Status | Proporsi status respons (200, 4xx, 5xx) |
+| CPU Usage | Pemanfaatan CPU kontainer model |
+| Memory Usage | Pemanfaatan memori kontainer model |
+| Average Prediction Score | Rata-rata nilai prediksi (m³/s), indikator drift |
+| Prediction Score Distribution | Sebaran prediksi per bucket, indikator drift |
+
+Query PromQL utama:
+
+```
+# Throughput (req/s)
+sum(rate(mlflow_http_requests_total{endpoint="/invocations"}[1m]))
+
+# Rata-rata latensi
+sum(rate(mlflow_http_request_duration_seconds_sum{endpoint="/invocations"}[1m]))
+/ sum(rate(mlflow_http_request_duration_seconds_count{endpoint="/invocations"}[1m]))
+
+# Rata-rata skor prediksi
+sum(rate(mlflow_prediction_value_sum[5m])) / sum(rate(mlflow_prediction_value_count[5m]))
+
+# Distribusi skor prediksi per bucket
+sum by (le) (increase(mlflow_prediction_value_bucket[5m]))
+```
+
+Dashboard dapat diimpor ulang melalui **Dashboards > New > Import** dengan file `monitoring/grafana-dashboard.json`.
+
+### Simulasi Beban (3 Replika)
+
+Beban normal (3 klien paralel, masing-masing 1000 request):
+
+```bash
+docker run --rm --network mlops-debit-sungai_mlops-network -v "$PWD":/w curlimages/curl sh -c \
+'for c in 1 2 3; do (for i in $(seq 1 1000); do curl -s -o /dev/null -X POST http://model-service:8080/invocations -H "Content-Type: application/json" -d @/w/sample-payload.json; done) & done; wait'
+```
+
+Nama `model-service` di-resolve oleh Docker ke ketiga replika secara bergantian, sehingga trafik terdistribusi. Amati dashboard dengan time range **Last 15 minutes** dan auto refresh 5 detik.
+
+### Simulasi Data Drift
+
+Kirim payload dengan nilai input ekstrem (curah hujan, kelembapan tanah, dan debit lag yang jauh di atas normal):
+
+```bash
+docker run --rm --network mlops-debit-sungai_mlops-network -v "$PWD":/w curlimages/curl sh -c \
+'for c in 1 2 3; do (for i in $(seq 1 1000); do curl -s -o /dev/null -X POST http://model-service:8080/invocations -H "Content-Type: application/json" -d @/w/sample-payload-drift.json; done) & done; wait'
+```
+
+Hasil pengamatan:
+
+- Rata-rata prediksi pada kondisi normal sekitar 66,8 m³/s, sedangkan payload drift menghasilkan prediksi 86,51 m³/s.
+- Pada panel *Prediction Score Distribution*, batang bucket `75.0` turun karena prediksi berpindah ke bucket di atasnya.
+
+### Mendeteksi Penurunan Performa Model (Model Decay)
+
+- **Pergeseran skor prediksi**: rata-rata dan distribusi prediksi yang berubah tanpa perubahan kondisi nyata menandakan data drift.
+- **Latensi dan throughput**: kenaikan latensi atau penurunan throughput menandakan model atau infrastruktur terbebani.
+- **Status HTTP**: kenaikan respons 4xx/5xx menandakan input tidak valid atau kegagalan inferensi.
+- **CPU dan memori**: lonjakan per replika menandakan beban tidak seimbang atau kebocoran sumber daya.
+
+Panel drift hanya memantau keluaran model. Kepastian penurunan akurasi tetap membutuhkan perbandingan prediksi dengan nilai debit aktual (ground truth).
+
+### Catatan Operasional
+
+- Panel berbasis `rate()` dan `increase()` akan kosong atau 0 jika tidak ada request dalam jendela waktunya.
+- Counter metrik kembali ke 0 setiap kali container `model-service` dijalankan ulang.
