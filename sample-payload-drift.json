@@ -1,0 +1,21 @@
+{
+  "dataframe_split": {
+    "columns": [
+      "precipitation",
+      "soil_moisture",
+      "river_discharge_lag1",
+      "river_discharge_lag2",
+      "river_discharge_lag3",
+      "precipitation_roll3",
+      "precipitation_roll7",
+      "soil_moisture_roll3",
+      "month",
+      "is_rainy_season"
+    ],
+    "data": [
+      [80.0, 0.90, 180.0, 170.0, 160.0, 200.0, 450.0, 0.88, 1, 1],
+      [95.0, 0.92, 190.0, 180.0, 170.0, 230.0, 480.0, 0.90, 1, 1],
+      [110.0, 0.95, 200.0, 190.0, 180.0, 260.0, 520.0, 0.92, 1, 1]
+    ]
+  }
+}

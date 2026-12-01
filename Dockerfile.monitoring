@@ -1,0 +1,9 @@
+FROM debit-sungai-mlflow-serving:latest
+
+WORKDIR /opt/mlflow
+
+RUN pip install --no-cache-dir prometheus-client
+
+COPY custom_serving.py /opt/mlflow/custom_serving.py
+
+ENTRYPOINT ["uvicorn", "custom_serving:app", "--host", "0.0.0.0", "--port", "8080"]
